@@ -1,7 +1,9 @@
+
 const mongoose = require('mongoose');
 const { getEnvConfig } = require('./env');
 
 let memoryReplSet = null;
+let connectionPromise = null;
 
 async function connectDatabase(overrideUri) {
   const cfg = getEnvConfig();
@@ -9,11 +11,13 @@ async function connectDatabase(overrideUri) {
 
   if ((!uri || cfg.useInMemoryMongo) && !cfg.isProduction) {
     const { MongoMemoryReplSet } = require('mongodb-memory-server');
+
     if (!memoryReplSet) {
       memoryReplSet = await MongoMemoryReplSet.create({
         replSet: { count: 1, storageEngine: 'wiredTiger' },
       });
     }
+
     uri = memoryReplSet.getUri('amana');
   }
 
@@ -22,18 +26,35 @@ async function connectDatabase(overrideUri) {
   }
 
   mongoose.set('strictQuery', true);
-  await mongoose.connect(uri, {
-    maxPoolSize: 20,
-    serverSelectionTimeoutMS: 10000,
-  });
 
-  return mongoose.connection;
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (connectionPromise) {
+    return connectionPromise;
+  }
+
+  connectionPromise = mongoose.connect(uri, {
+    maxPoolSize: 10,
+    serverSelectionTimeoutMS: 10000,
+  })
+    .then(() => mongoose.connection)
+    .catch((error) => {
+      connectionPromise = null;
+      throw error;
+    });
+
+  return connectionPromise;
 }
 
 async function disconnectDatabase() {
+  connectionPromise = null;
+
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }
+
   if (memoryReplSet) {
     await memoryReplSet.stop();
     memoryReplSet = null;
